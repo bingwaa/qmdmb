@@ -2,7 +2,7 @@
 // @name         B站直播间亲密度面板
 // @name:en      Bilibili Live Fan Medal Panel
 // @namespace    https://github.com/bingwaa/qmdmb
-// @version      2.0.2
+// @version      2.0.3
 // @author       bingwaa
 // @description     在B站直播间顶栏嵌入按钮，展示该粉丝牌亲密度、任务、榜单、红包
 // @description:en  Enhancing the experience of watching Bilibili live streaming
@@ -3216,7 +3216,7 @@
       gained: g.battery + (g.extra || 0)
     }));
     if (Number(shareGain) > 0) {
-      rows.push({ name: '分享', mid: '1/1', gained: Number(shareGain) });
+      rows.push({ name: '分享', mid: '1/1', gained: Math.round(Number(shareGain) / (guard > 0 ? 1.5 : 1)) });
     }
 
     const sum = rows.reduce((a, r) => a + r.gained, 0);
