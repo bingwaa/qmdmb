@@ -2,7 +2,7 @@
 // @name         B站直播间亲密度面板
 // @name:en      Bilibili Live Fan Medal Panel
 // @namespace    https://github.com/bingwaa/qmdmb
-// @version      2.0.0
+// @version      2.0.1
 // @author       bingwaa
 // @description     在B站直播间顶栏嵌入按钮，展示该粉丝牌亲密度、任务、榜单、红包
 // @description:en  Enhancing the experience of watching Bilibili live streaming
@@ -2541,7 +2541,8 @@
       ${P('.rp-cond-warn')}{color:var(--qm-warn);border-color:var(--qm-warn);}
       #${RPWIN_ID}{position:fixed;inset:0;z-index:2147483100;display:flex;align-items:center;
         justify-content:center;background:rgba(0,0,0,.35);}
-      #${RPWIN_ID} .box{box-sizing:border-box;width:min(420px,calc(100vw - 40px));max-height:70vh;
+      #${RPWIN_ID} .box{box-sizing:border-box;width:max-content;min-width:220px;
+        max-width:calc(100vw - 40px);max-height:70vh;
         display:flex;flex-direction:column;background:var(--qm-panel-bg);border:1px solid var(--qm-accent);
         border-radius:10px;color:var(--qm-text);padding:12px 14px;
         font:13px/1.6 -apple-system,"Microsoft YaHei",sans-serif;box-shadow:0 4px 20px var(--qm-shadow);}
@@ -6550,22 +6551,25 @@
     return fallback || '#c9c9c9';
   }
 
+  function pickMedal(it) {
+    if (!it || typeof it !== 'object') return null;
+    const ui = it.uinfo || {};
+    const cands = [it.medal_info, it.medal, it.uinfo_medal, ui.medal];
+    let hit = null;
+    for (let i = 0; i < cands.length; i++) {
+      const m = cands[i];
+      if (!m || typeof m !== 'object') continue;
+      if (!(m.medal_name || m.name)) continue;
+      if (m.v2_medal_color_start) return m;
+      if (!hit) hit = m;
+    }
+    return hit;
+  }
+
   function normalizeSc(it) {
     if (!it || typeof it !== 'object') return null;
     const ui = it.user_info || {};
     const uid = Number(it.uid) || 0;
-    const rawMedal = it.medal_info || (it.uinfo && it.uinfo.medal) || null;
-    let medal = null;
-    if (rawMedal && (rawMedal.medal_name || rawMedal.name)) {
-      medal = {
-        name: String(rawMedal.medal_name || rawMedal.name || ''),
-        level: Number(rawMedal.medal_level || rawMedal.level) || 0,
-        guard: Number(rawMedal.guard_level) || 0,
-        c1: scColor(rawMedal.medal_color_start || rawMedal.v2_medal_color_start),
-        c2: scColor(rawMedal.medal_color_end || rawMedal.v2_medal_color_end),
-        c3: scColor(rawMedal.medal_color_border || rawMedal.v2_medal_color_border)
-      };
-    }
     return {
       id: String(it.id != null ? it.id : (Number(it.ts) || 0) + '_' + uid),
       uid: uid,
@@ -6576,7 +6580,7 @@
       face: scUrl(ui.face),
       frame: scUrl(ui.face_frame),
       nameColor: String(ui.name_color || '#666666'),
-      medal: medal,
+      medal: rankMedal(pickMedal(it)),
       bgTop: String(it.background_color || '#EDF5FF'),
       bgBottom: String(it.background_bottom_color || '#2A60B2'),
       fontColor: String(it.message_font_color || '#FFFFFF'),
@@ -6757,9 +6761,9 @@
       name: name,
       level: Number(m.medal_level || m.level) || 0,
       guard: Number(m.guard_level) || 0,
-      c1: scColor(m.medal_color_start || m.v2_medal_color_start || m.color_start),
-      c2: scColor(m.medal_color_end || m.v2_medal_color_end || m.color_end),
-      c3: scColor(m.medal_color_border || m.v2_medal_color_border || m.color_border)
+      c1: scColor(m.v2_medal_color_start || m.medal_color_start || m.color_start),
+      c2: scColor(m.v2_medal_color_end || m.medal_color_end || m.color_end),
+      c3: scColor(m.v2_medal_color_border || m.medal_color_border || m.color_border)
     };
   }
 
@@ -6773,7 +6777,7 @@
       face: scUrl(it.face),
       rank: Number(it.userRank || it.user_rank || it.rank) || 0,
       score: Number(it.continue_watch || it.continueWatch || it.score) || 0,
-      medal: rankMedal(it.medal_info || it.medal || (it.uinfo && it.uinfo.medal))
+      medal: rankMedal(pickMedal(it))
     };
   }
 
@@ -6789,7 +6793,7 @@
       face: scUrl(base.face),
       rank: Number(it.rank) || 0,
       accompany: Number(it.accompany) || 0,
-      medal: rankMedal(ui.medal)
+      medal: rankMedal(pickMedal(it))
     };
   }
 
@@ -6924,16 +6928,12 @@
         items.forEach((it) => {
           const g = guardMap.get(String(Number(it.uid) || 0));
           if (!g || seen.has(String(g.uid))) return;
-          const m = it.uinfo_medal || null;
-          const medal = rankMedal({
+          const medal = rankMedal(pickMedal(it)) || rankMedal({
             medal_name: it.medal_name, level: it.level, guard_level: it.guard_level,
             medal_color_start: it.medal_color_start,
             medal_color_end: it.medal_color_end,
             medal_color_border: it.medal_color_border
-          }) || (m ? rankMedal({
-            name: m.name, level: m.level, guard_level: m.guard_level,
-            color_start: m.color_start, color_end: m.color_end, color_border: m.color_border
-          }) : null);
+          });
           seen.add(String(g.uid));
           const gm = medal || g.medal;
           out.push({
