@@ -2,7 +2,7 @@
 // @name         B站直播间亲密度面板
 // @name:en      Bilibili Live Fan Medal Panel
 // @namespace    https://github.com/bingwaa/qmdmb
-// @version      2.0.1
+// @version      2.0.2
 // @author       bingwaa
 // @description     在B站直播间顶栏嵌入按钮，展示该粉丝牌亲密度、任务、榜单、红包
 // @description:en  Enhancing the experience of watching Bilibili live streaming
@@ -1321,6 +1321,7 @@
     if (!lotId) return null;
     const su = d.sender_uinfo || {};
     const base = su.base || {};
+    const lot = d.lot_info || {};
     const awards = (Array.isArray(d.awards) ? d.awards : []).map(rpAward).filter(Boolean);
     return {
       lotId: lotId,
@@ -1331,9 +1332,9 @@
       endTime: rpNum(d.end_time || d.endTime),
       total: rpNum(d.total_price || d.totalPrice),
       guard: !!d.rp_guard_info,
-      need: rpNum(d.join_requirement || d.joinRequirement),
-      needFollow: !!(d.need_follow || d.needFollow),
-      shared: rpNum(d.receive_type || d.receiveType) === 1,
+      need: rpNum(d.join_requirement || d.joinRequirement || lot.join_requirement),
+      needFollow: !!(d.need_follow || d.needFollow || lot.need_follow),
+      shared: rpNum(d.receive_type || d.receiveType || lot.receive_type) === 1,
       disabled: String(d.disabled_text || d.status_text || '')
     };
   }
@@ -1360,6 +1361,7 @@
     const done = rpDone.has(info.lotId);
     rpMap.set(info.lotId, {
       lotId: info.lotId,
+      roomId: rpRoom ? Number(rpRoom.roomId) || 0 : 0,
       rpType: info.rpType,
       guard: !!info.guard,
       sender: info.sender,
@@ -1373,6 +1375,7 @@
       disabled: info.disabled,
       ended: false,
       listed: false,
+      synced: false,
       status: done ? 'done' : 'idle',
       result: '',
       win: null,
@@ -1435,6 +1438,48 @@
   function rpCondBlock(row) {
     const c = rpCond(row);
     return c && c.met === false ? c.tip : null;
+  }
+
+  async function rpSyncRow(row) {
+    if (!row || !rpRoom || !rpRoom.roomId) return false;
+    let arr = null;
+    try {
+      const j = await fetchJson(API_RPLOTTERY + '?roomid=' + encodeURIComponent(rpRoom.roomId));
+      arr = j && j.code === 0 && j.data ? j.data.popularity_red_pocket : null;
+    } catch (e) {
+      return false;
+    }
+    if (!Array.isArray(arr)) return false;
+    let hit = false;
+    arr.forEach((it) => {
+      const info = rpParse(it);
+      if (!info || info.lotId !== row.lotId) return;
+      rpAdd(info);
+      const cur = rpMap.get(row.lotId);
+      if (!cur) return;
+      cur.synced = true;
+      cur.roomId = Number(rpRoom.roomId) || 0;
+      hit = true;
+    });
+    return hit;
+  }
+
+  async function rpReqBlock(row) {
+    if (row.need === 3) {
+      const t = rpRoom && rpRoom.uid ? await fetchTasks(rpRoom.uid, true) : null;
+      return t && t.ok && t.guard > 0 ? null : '需先开通大航海，无法参与';
+    }
+    if (row.need === 2) {
+      const uid = rpRoom && rpRoom.uid;
+      const m = uid ? await getMyMedal(uid, true) : null;
+      return m ? null : '需先加入粉丝团，请手动加入后再抢';
+    }
+    if (row.need === 1 || row.needFollow) {
+      await rpLoadFollow(true);
+      if (rpFollow === true) return null;
+      return rpFollow === false ? '需先关注主播，请手动关注后再抢' : '无法确认关注状态，请稍后重试';
+    }
+    return null;
   }
 
   function rpCondTag(c) {
@@ -1682,12 +1727,15 @@
           const st = rpAdd(info);
           if (st) changed = true;
           const row = rpMap.get(info.lotId);
-          if (row && !row.listed) {
+          if (!row) return;
+          row.synced = true;
+          row.roomId = Number(rpRoom.roomId) || 0;
+          if (!row.listed) {
             row.listed = true;
             changed = true;
-            rpAutoArm(row);
             if (!firstForRoom && st === 1) fresh.push(row);
           }
+          rpAutoArm(row);
           if (row && rpNum(it.user_status) === 1 && row.status !== 'done') {
             row.status = 'done';
             rpDone.add(info.lotId);
@@ -1864,27 +1912,35 @@
     rerender();
   }
 
-  async function rpJoin(lotId) {
-    const row = rpMap.get(lotId);
+  async function rpJoin(lotId, manual) {
+    let row = rpMap.get(lotId);
     if (!row || row.status === 'joining' || row.status === 'done') return;
     if (!rpRoom || !rpRoom.roomId || !rpRoom.uid) {
       toast('缺少房间或主播信息，无法参与', false);
       return;
     }
-    if (row.need === 1 || row.needFollow) {
-      await rpLoadFollow(true);
-      if (rpFollow !== true) {
-        toast(rpFollow === false ? '需先关注主播，请手动关注后再抢' : '无法确认关注状态，请稍后重试', false);
-        rerender();
-        return;
-      }
+    if (manual) row.reqBlock = '';
+    if (!(await rpSyncRow(row))) {
+      row.reqBlock = '无法确认红包条件，暂不参与';
+      toast(row.reqBlock, false);
+      rerender();
+      return;
     }
-    const block = rpCondBlock(row);
+    row = rpMap.get(lotId) || row;
+    if (row.status === 'joining' || row.status === 'done') return;
+    if (!row.roomId || String(row.roomId) !== String(rpRoom.roomId)) {
+      toast('红包不属于当前直播间，无法参与', false);
+      rerender();
+      return;
+    }
+    const block = await rpReqBlock(row);
     if (block) {
+      row.reqBlock = block;
       toast(block, false);
       rerender();
       return;
     }
+    row.reqBlock = '';
     row.status = 'joining';
     rerender();
     const j = await rpDraw(rpRoom.roomId, rpRoom.uid, lotId);
@@ -1907,7 +1963,7 @@
 
   function rpAutoReady(row) {
     if (!rpAuto || !row || row.status !== 'idle') return false;
-    if (!row.listed) return false;
+    if (!row.listed || !row.synced || row.reqBlock) return false;
     if (row.endTime && row.endTime <= nowSec()) return false;
     return !rpCondBlock(row);
   }
@@ -3569,7 +3625,7 @@
           SETTINGS.rpAuto = rpAuto;
           settingsSave();
         } else if (t.classList.contains('rp-go')) {
-          rpJoin(Number(t.getAttribute('data-lot')));
+          rpJoin(Number(t.getAttribute('data-lot')), true);
         } else if (t.classList.contains('rp-win')) {
           rpWinners(Number(t.getAttribute('data-lot')));
         } else if (t.classList.contains('rp-x')) {
