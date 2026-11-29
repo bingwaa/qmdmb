@@ -2,7 +2,7 @@
 // @name         B站直播间亲密度面板
 // @name:en      Bilibili Live Fan Medal Panel
 // @namespace    https://github.com/bingwaa/qmdmb
-// @version      2.0.4
+// @version      2.0.5
 // @author       bingwaa
 // @description     在B站直播间顶栏嵌入按钮，展示该粉丝牌亲密度、任务、榜单、红包
 // @description:en  Enhancing the experience of watching Bilibili live streaming
@@ -6584,15 +6584,43 @@
 
   function syncRadarBox() {}
 
-  let scRoomId = '';
+  const SC_RETRY_MS = 15000;
+  let scRoute = location.pathname;
+  let scLoadedRoute = '';
   let scList = null;
   let scLoading = false;
   let scError = '';
   let scOff = new Set();
   let scSeq = 0;
+  let scFailAt = 0;
+  let scReal = { route: '', roomId: '' };
 
-  function scRoomNow() {
-    return String((rpRoom && rpRoom.roomId) || getRoomId() || '');
+  function scRouteRoom() {
+    const m = /^\/(?:blanc\/)?(\d+)(?:\/|$)/.exec(location.pathname);
+    return m ? m[1] : '';
+  }
+
+  function scReset(route) {
+    scSeq++;
+    scLoading = false;
+    scError = '';
+    scFailAt = 0;
+    scLoadedRoute = '';
+    scRoute = route;
+    scList = null;
+    scOff = new Set();
+  }
+
+  async function scResolveRoom() {
+    const route = location.pathname;
+    if (scReal.route === route && scReal.roomId) return scReal.roomId;
+    const urlId = scRouteRoom() || getRoomId();
+    if (!urlId) return '';
+    let roomId = String(urlId);
+    const info = await roomInfoByRoomId(urlId);
+    if (info && info.roomid) roomId = String(info.roomid);
+    if (location.pathname === route) scReal = { route: route, roomId: roomId };
+    return roomId;
   }
 
   function scUrl(u) {
@@ -6646,19 +6674,26 @@
   }
 
   async function loadSc(force) {
-    const roomId = scRoomNow();
-    if (!roomId) {
-      scList = [];
-      scError = '未识别到房间号';
-      if (activeTab === 'sc' && document.getElementById(PANEL_ID)) renderTabBody();
-      return;
+    const route = location.pathname;
+    if (!force) {
+      if (scLoadedRoute === route && !scError) return;
+      if (Date.now() - scFailAt < SC_RETRY_MS) return;
     }
     if (scLoading) return;
-    if (!force && scRoomId === roomId && scList !== null) return;
     const seq = ++scSeq;
     scLoading = true;
     scError = '';
     if (activeTab === 'sc' && document.getElementById(PANEL_ID)) renderTabBody();
+    const roomId = await scResolveRoom();
+    if (seq !== scSeq || location.pathname !== route) return;
+    if (!roomId) {
+      scLoading = false;
+      scFailAt = Date.now();
+      if (scList === null) scList = [];
+      scError = '未识别到房间号';
+      if (activeTab === 'sc' && document.getElementById(PANEL_ID)) renderTabBody();
+      return;
+    }
     let list = [];
     let err = '';
     try {
@@ -6674,24 +6709,26 @@
     } catch (e) {
       err = '获取失败：' + (e.message || '网络错误');
     }
-    if (seq !== scSeq) return;
+    if (seq !== scSeq || location.pathname !== route) return;
     scLoading = false;
-    if (scRoomId !== roomId) {
-      scList = [];
-      scOff.clear();
-    }
     const map = new Map();
     (scList || []).forEach((it) => map.set(String(it.id), it));
     list.forEach((it) => map.set(String(it.id), it));
     scList = Array.from(map.values()).sort((a, b) => a.ts - b.ts);
     scError = err;
-    scRoomId = roomId;
+    if (err) {
+      scFailAt = Date.now();
+    } else {
+      scFailAt = 0;
+      scLoadedRoute = route;
+    }
     if (activeTab === 'sc' && document.getElementById(PANEL_ID)) renderTabBody();
   }
 
   function addScMessage(d) {
     const n = normalizeSc(d);
     if (!n) return;
+    if (scRoute !== location.pathname) scReset(location.pathname);
     if (!scList) scList = [];
     const id = String(n.id);
     for (let i = 0; i < scList.length; i++) {
@@ -6715,15 +6752,15 @@
 
   function ensureScRuntime() {
     if (activeTab !== 'sc') return;
-    const roomId = scRoomNow();
-    if (!roomId) {
-      if (scList === null) {
-        scList = [];
-        scError = '未识别到房间号';
-      }
-      return;
-    }
-    if (scRoomId !== roomId || scList === null) loadSc();
+    if (scRoute !== location.pathname) scReset(location.pathname);
+    loadSc();
+  }
+
+  function ensureScBackground() {
+    const route = location.pathname;
+    if (!scRouteRoom()) return;
+    if (scRoute !== route) scReset(route);
+    loadSc();
   }
 
   function scMedalHtml(m) {
@@ -8254,7 +8291,10 @@
     if (now === autoMedalLastRoute) return;
     const oldRoute = autoMedalLastRoute;
     autoMedalLastRoute = now;
-    if (oldRoute) restoreMedal(true);
+    if (oldRoute) {
+      restoreMedal(true);
+      scReset(now);
+    }
     if (radarOn) {
       radarStop();
       stopRadarTimer();
@@ -8265,6 +8305,7 @@
         autoMedalEnsureGiftObserver();
       }
       ensureRpBackground();
+      ensureScBackground();
     }, 800);
   }
 
@@ -8298,6 +8339,7 @@
     init();
     setTimeout(init, 500);
     setTimeout(ensureRpBackground, 1000);
+    setTimeout(ensureScBackground, 800);
     if (window.MutationObserver) {
       let last = 0;
       let t = null;
