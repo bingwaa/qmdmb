@@ -2,7 +2,7 @@
 // @name         B站直播间亲密度面板
 // @name:en      Bilibili Live Fan Medal Panel
 // @namespace    https://github.com/bingwaa/qmdmb
-// @version      2.0.3
+// @version      2.0.4
 // @author       bingwaa
 // @description     在B站直播间顶栏嵌入按钮，展示该粉丝牌亲密度、任务、榜单、红包
 // @description:en  Enhancing the experience of watching Bilibili live streaming
@@ -1920,7 +1920,7 @@
       return;
     }
     if (manual) row.reqBlock = '';
-    if (!(await rpSyncRow(row))) {
+    if (!row.synced && !(await rpSyncRow(row))) {
       row.reqBlock = '无法确认红包条件，暂不参与';
       toast(row.reqBlock, false);
       rerender();
@@ -1929,7 +1929,8 @@
     row = rpMap.get(lotId) || row;
     if (row.status === 'joining' || row.status === 'done') return;
     if (!row.roomId || String(row.roomId) !== String(rpRoom.roomId)) {
-      toast('红包不属于当前直播间，无法参与', false);
+      row.reqBlock = '红包不属于当前直播间，无法参与';
+      toast(row.reqBlock, false);
       rerender();
       return;
     }
