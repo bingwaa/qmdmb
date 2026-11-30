@@ -2,7 +2,7 @@
 // @name         B站直播间亲密度面板
 // @name:en      Bilibili Live Fan Medal Panel
 // @namespace    https://github.com/bingwaa/qmdmb
-// @version      2.0.5
+// @version      2.0.6
 // @author       bingwaa
 // @description     在B站直播间顶栏嵌入按钮，展示该粉丝牌亲密度、任务、榜单、红包
 // @description:en  Enhancing the experience of watching Bilibili live streaming
@@ -40,6 +40,7 @@
   const API_ROOMINIT = 'https://api.live.bilibili.com/room/v1/Room/room_init';
   const API_ROOM = 'https://api.live.bilibili.com/xlive/web-room/v1/index/getInfoByRoom';
   const API_MYMEDS = 'https://api.live.bilibili.com/xlive/app-ucenter/v1/user/GetMyMedals';
+  const API_MEDALWALL = 'https://api.live.bilibili.com/xlive/web-ucenter/user/MedalWall';
   const API_ROOMSTATUS = 'https://api.live.bilibili.com/room/v1/Room/get_status_info_by_uids';
   const API_ONLINERANK = 'https://api.live.bilibili.com/xlive/general-interface/v1/rank/getOnlineGoldRank';
   const API_ACTIVATED = 'https://api.live.bilibili.com/xlive/app-ucenter/v1/fansMedal/GetActivatedMedalInfo';
@@ -120,8 +121,8 @@
   const API_AREAROOMS = 'https://api.live.bilibili.com/room/v1/Area/getRoomList';
   const API_AREAROOMS_ALT = 'https://api.live.bilibili.com/xlive/web-interface/v1/second/getList';
   const RADAR_STORE = 'qmdmb-radar';
-  const RADAR_NUMS = [100, 200, 300, 400, 500];
   const RADAR_COLD = { 100: 45000, 200: 90000, 300: 120000, 400: 150000, 500: 180000 };
+  const RADAR_NUMS = Object.keys(RADAR_COLD).map(Number);
   const RADAR_CONC = 2;
   const RADAR_PAGE_SIZE = 80;
   const RADAR_LIST_MS = 5 * 60 * 1000;
@@ -139,7 +140,6 @@
   const API_VUP_ALT = 'https://vup-json.laplace.live/vup-slim.json';
   const API_VDB = 'https://vdb.vtbs.moe/json/list.json';
   const API_VUP = 'https://api.ukamnads.icu/api/v2/vup-list';
-  const API_UIDSTATUS = 'https://api.live.bilibili.com/room/v1/Room/get_status_info_by_uids';
   const VUP_STORE = 'qmdmb-vup';
   const VUP_MS = 12 * 60 * 60 * 1000;
   const VUP_CHUNK = 100;
@@ -158,19 +158,12 @@
   const RETRY_MS = 3 * 1000;
   const RETRY_MAX_MS = 60 * 1000;
 
-  const TASKMETA = {
-    feedLight: '投喂粉丝灯牌',
-    watchLive: '观看直播满15分钟',
-    sendGift: '投喂礼物',
-    sendDanmu: '发弹幕',
-    like: '点赞30次'
-  };
-  const TASKREWARD = {
-    feedLight: '+6亲密度',
-    watchLive: '+1亲密度',
-    sendGift: '+1亲密度/电池',
-    sendDanmu: '+1亲密度',
-    like: '+1亲密度'
+  const TASKS = {
+    feedLight: { text: '投喂粉丝灯牌', reward: '+6亲密度' },
+    watchLive: { text: '观看直播满15分钟', reward: '+1亲密度' },
+    sendGift: { text: '投喂礼物', reward: '+1亲密度/电池' },
+    sendDanmu: { text: '发弹幕', reward: '+1亲密度' },
+    like: { text: '点赞30次', reward: '+1亲密度' }
   };
   const TASKS_FALLBACK = [
     '观看直播 5 分钟 / 时长（每日有限额）',
@@ -179,8 +172,18 @@
     '直播间外：给主播投币（每日上限）',
     '直播间外：给主播充电（1 B 币）'
   ];
-  const GUARDNAME = { 1: '总督', 2: '提督', 3: '舰长' };
-  const GUARDLEVEL = { 总督: 1, 提督: 2, 舰长: 3 };
+  const GUARDS = {
+    1: { name: '总督', color: '#e0523f' },
+    2: { name: '提督', color: '#9660e5' },
+    3: { name: '舰长', color: '#22a0f5' }
+  };
+
+  function guardLevel(name) {
+    for (const k in GUARDS) {
+      if (GUARDS[k].name === name) return Number(k) || 0;
+    }
+    return 0;
+  }
 
   function esc(s) {
     return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -884,6 +887,51 @@
     return out;
   }
 
+  let medalV2Map = null;
+  let medalV2Loading = null;
+
+  function uinfoMedalOf(v) {
+    if (!v) return null;
+    if (typeof v === 'string') {
+      try { return JSON.parse(v); } catch (e) { return null; }
+    }
+    return typeof v === 'object' ? v : null;
+  }
+
+  async function loadMedalV2() {
+    if (medalV2Map) return medalV2Map;
+    if (medalV2Loading) return medalV2Loading;
+    medalV2Loading = (async () => {
+      await loadUid();
+      const uid = myUid();
+      if (!uid) return null;
+      try {
+        const j = await fetchJson(API_MEDALWALL + '?target_id=' + encodeURIComponent(uid));
+        if (!j || Number(j.code) !== 0) return null;
+        const list = j.data && Array.isArray(j.data.list) ? j.data.list : [];
+        const map = new Map();
+        list.forEach((it) => {
+          const um = uinfoMedalOf(it && it.uinfo_medal);
+          if (!um || !um.v2_medal_color_start) return;
+          const ruid = Number(um.ruid || (it.medal_info && it.medal_info.target_id)) || 0;
+          if (!ruid) return;
+          map.set(String(ruid), {
+            c1: scColor(um.v2_medal_color_start || um.color_start),
+            c2: scColor(um.v2_medal_color_end || um.color_end),
+            c3: scColor(um.v2_medal_color_border || um.color_border)
+          });
+        });
+        medalV2Map = map;
+        return map;
+      } catch (e) {
+        return null;
+      } finally {
+        medalV2Loading = null;
+      }
+    })();
+    return medalV2Loading;
+  }
+
   async function fetchRoomStatus(uids) {
     const map = {};
     for (let i = 0; i < uids.length; i += 50) {
@@ -1127,7 +1175,7 @@
     const unit = gold / GOLD_PER_BATTERY;
     return {
       uid: uid,
-      name: GUARDNAME[level] + ' ' + Math.round(gold / GOLD_PER_YUAN) + '元',
+      name: GUARDS[level].name + ' ' + Math.round(gold / GOLD_PER_YUAN) + '元',
       num: 1,
       battery: Math.floor(unit)
     };
@@ -1135,7 +1183,7 @@
 
   function guardOf(d) {
     const level = Number(d.guard_level) || 0;
-    if (!GUARDNAME[level]) return null;
+    if (!GUARDS[level]) return null;
     const gold = guardGold(d) * (Number(d.num) || 1);
     if (!gold) return null;
     if (guardDup([d.uid, level, gold].join('|'))) return null;
@@ -1143,7 +1191,7 @@
   }
 
   function guardGiftOf(g) {
-    const level = GUARDLEVEL[g.name];
+    const level = guardLevel(g.name);
     if (!level) return g;
     if (!g.battery) return null;
     const gold = g.battery * GOLD_PER_BATTERY;
@@ -2430,15 +2478,7 @@
         column-gap:10px;row-gap:6px;align-items:center;align-content:start;justify-content:start;white-space:nowrap;}
       #${LIVE_PANEL_ID} .list .dim{grid-column:1 / -1;}
       #${LIVE_PANEL_ID} .lv-n{color:var(--qm-title);overflow:hidden;text-overflow:ellipsis;}
-      #${LIVE_PANEL_ID} .lv-medal{display:inline-flex;align-items:center;gap:3px;
-        height:18px;padding:0 7px;border:1px solid;border-radius:9px;
-        color:#fff;font-size:12px;line-height:16px;justify-self:end;}
-      #${LIVE_PANEL_ID} .lv-medal b{font-weight:400;}
-      #${LIVE_PANEL_ID} .lv-medal.has-icon{padding:0 7px 0 3px;}
-      #${LIVE_PANEL_ID} .lv-medal.icon-only{padding:0 2px;}
-      #${LIVE_PANEL_ID} .lv-medal.none{background:transparent;border-color:var(--qm-line);color:var(--qm-dim);}
-      #${LIVE_PANEL_ID} .lv-guard{display:inline-flex;align-items:center;justify-content:center;
-        width:14px;height:14px;border-radius:50%;color:#fff;font-style:normal;}
+      #${LIVE_PANEL_ID} .sc-medal{justify-self:end;}
       #${LIVE_PANEL_ID} .lv-on{font-size:12px;color:var(--qm-dim);}
       #${LIVE_PANEL_ID} .lv-exp{font-size:12px;color:var(--qm-dim);white-space:nowrap;}
       #${LIVE_PANEL_ID} .lv-exp b{font-weight:400;color:var(--qm-title);}
@@ -2761,6 +2801,7 @@
         height:16px;padding:0 5px;border:1px solid;border-radius:8px;
         color:#fff;font-size:11px;line-height:14px;overflow:hidden;}
       #${PANEL_ID} .sc-medal.has-icon{padding:0 5px 0 2px;}
+      #${PANEL_ID} .sc-medal.none{background:transparent;border-color:var(--qm-line);color:var(--qm-dim);}
       #${PANEL_ID} .sc-medal b{font-weight:400;}
       #${PANEL_ID} .sc-guard{display:inline-flex;align-items:center;justify-content:center;
         width:12px;height:12px;border-radius:50%;color:#fff;font-style:normal;flex:0 0 auto;}
@@ -3032,9 +3073,10 @@
   function tasksHtml(tasks, shareDone) {
     const rows = tasks.map((t) => {
       const type = t.jump_type;
-      const name = TASKMETA[type] || t.title || '任务';
+      const task = TASKS[type] || {};
+      const name = task.text || t.title || '任务';
       const mm = /(\d+)\s*\/\s*(\d+)/.exec(String(t.sub_title || ''));
-      const meta = taskMetaHtml(TASKREWARD[type] || '', mm ? mm[1] : undefined, mm ? mm[2] : undefined);
+      const meta = taskMetaHtml(task.reward || '', mm ? mm[1] : undefined, mm ? mm[2] : undefined);
       return '<div class="task"><div class="t-row"><span class="n">' + esc(name) + '</span>' +
         (meta ? '<span class="t-meta">' + meta + '</span>' : '') + '</div></div>';
     }).join('');
@@ -3206,7 +3248,7 @@
       if (!mm || !Number(mm[1])) return;
       const unit = (/亲密度\s*\+\s*(\d+)/.exec(String(t.add_text || '')) || [0, 0])[1];
       rows.push({
-        name: TASKMETA[t.jump_type] || t.title || '任务',
+        name: (TASKS[t.jump_type] || {}).text || t.title || '任务',
         mid: mm[1] + '/' + mm[2],
         gained: Number(mm[1]) * Number(unit)
       });
@@ -3274,7 +3316,7 @@
     const live = liveInfo(room.liveStatus);
     const uname = (medal && medal.target_name) || room.uname || '主播';
     const name = medal ? (medal.medal_name || uname) : uname;
-    const guard = GUARDNAME[s.guard];
+    const guard = (GUARDS[s.guard] || {}).name;
     let h = '<div class="hd' + (hasActivityPage() ? ' has-pb' : '') + '">' + esc(name);
     if (medal) h += ' <span class="tag">Lv.' + (medal.level != null ? medal.level : '?') + '</span>';
     else h += '<span class="dim"> ' + esc(room.medalName || '粉丝团') + '</span>';
@@ -3806,7 +3848,6 @@
     return v > 0 ? '#' + v.toString(16).padStart(6, '0').slice(-6) : '#c9c9c9';
   }
 
-  const GUARDCOLOR = { 1: '#e0523f', 2: '#9660e5', 3: '#22a0f5' };
   const ANCHOR_SVG =
     '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6">' +
     '<circle cx="8" cy="3.2" r="1.9"/><path d="M8 5.1V14"/><path d="M4.4 6.6h7.2"/>' +
@@ -3815,19 +3856,16 @@
   function medalBadgeHtml(r) {
     if (r.noMedal) {
       if (!r.medal) return '<span></span>';
-      return '<span class="lv-medal none" title="未持有粉丝牌"><b>' + esc(r.medal) + '</b></span>';
+      return scMedalHtml(null, r.medal);
     }
-    const text = [r.medal ? esc(r.medal) : '', r.level ? String(r.level) : ''].filter(Boolean).join('');
-    const gc = GUARDCOLOR[r.guard];
-    if (!text && !gc) return '<span></span>';
-    const ic = gc
-      ? '<i class="lv-guard" style="background:' + gc + '" title="' + esc(GUARDNAME[r.guard] || '') + '">' +
-        ANCHOR_SVG + '</i>'
-      : '';
-    const cls = ic ? (text ? ' has-icon' : ' icon-only') : '';
-    return '<span class="lv-medal' + cls + '" style="background:linear-gradient(90deg,' +
-      r.c1 + ',' + r.c2 + ');border-color:' + r.c3 + '">' + ic +
-      (text ? '<b>' + text + '</b>' : '') + '</span>';
+    return scMedalHtml({
+      name: r.medal || '',
+      level: r.level,
+      guard: r.guard,
+      c1: r.c1,
+      c2: r.c2,
+      c3: r.c3
+    }) || '<span></span>';
   }
 
   function updateLiveRowMedal(uid, medal) {
@@ -5775,15 +5813,17 @@
 
   function rowFromMedal(m, s) {
     const st = s || {};
+    const uidNum = Number(m.target_id) || 0;
+    const v2 = medalV2Map && medalV2Map.get(String(uidNum));
     return {
-      uid: Number(m.target_id) || 0,
+      uid: uidNum,
       uname: m.target_name || st.uname || m.uname || '主播',
       medal: m.medal_name || '',
       level: Number(m.level) || 0,
       guard: Number(m.guard_level) || 0,
-      c1: medalColor(m.medal_color_start),
-      c2: medalColor(m.medal_color_end),
-      c3: medalColor(m.medal_color_border),
+      c1: v2 ? v2.c1 : medalColor(m.medal_color_start),
+      c2: v2 ? v2.c2 : medalColor(m.medal_color_end),
+      c3: v2 ? v2.c3 : medalColor(m.medal_color_border),
       light: Number(m.is_lighted) || 0,
       intimacy: Number(m.intimacy) || 0,
       next: Number(m.next_intimacy) || 0,
@@ -5855,6 +5895,7 @@
     }
     try {
       const medals = await fetchAllMedals();
+      await loadMedalV2();
       const uids = medals.map((m) => m.target_id).filter(Boolean);
       const st = await fetchRoomStatus(uids);
       liveRows = medals.map((m) => rowFromMedal(m, st[String(m.target_id)] || {}));
@@ -6152,7 +6193,7 @@
     let out = [];
     for (let i = 0; i < uids.length; i += VUP_CHUNK) {
       const q = uids.slice(i, i + VUP_CHUNK).map((u) => 'uids%5B%5D=' + u).join('&');
-      const j = await fetchJson(API_UIDSTATUS + '?' + q);
+      const j = await fetchJson(API_ROOMSTATUS + '?' + q);
       if (!j || rpNum(j.code) !== 0) return null;
       Object.keys(j.data || {}).forEach((k) => {
         const r = radarRoom(j.data[k]);
@@ -6763,13 +6804,18 @@
     loadSc();
   }
 
-  function scMedalHtml(m) {
-    if (!m || !m.name) return '';
+  function scMedalHtml(m, fallbackName) {
+    if (!m || !m.name) {
+      if (!fallbackName) return '';
+      return '<span class="sc-medal none" title="未持有粉丝牌"><b>' +
+        esc(fallbackName) + '</b></span>';
+    }
     const text = m.name + (m.level ? String(m.level) : '');
-    const gc = GUARDCOLOR[m.guard];
+    const guard = GUARDS[m.guard] || {};
+    const gc = guard.color;
     const ic = gc
       ? '<i class="sc-guard" style="background:' + gc + '" title="' +
-        esc(GUARDNAME[m.guard] || '') + '">' + ANCHOR_SVG + '</i>'
+        esc(guard.name || '') + '">' + ANCHOR_SVG + '</i>'
       : '';
     return '<span class="sc-medal' + (ic ? ' has-icon' : '') +
       '" style="background:linear-gradient(90deg,' +
