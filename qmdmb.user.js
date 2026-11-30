@@ -2,7 +2,7 @@
 // @name         B站直播间亲密度面板
 // @name:en      Bilibili Live Fan Medal Panel
 // @namespace    https://github.com/bingwaa/qmdmb
-// @version      2.0.7
+// @version      2.0.8
 // @author       bingwaa
 // @description     在B站直播间顶栏嵌入按钮，展示该粉丝牌亲密度、任务、榜单、红包
 // @description:en  Enhancing the experience of watching Bilibili live streaming
@@ -3848,6 +3848,8 @@
     return v > 0 ? '#' + v.toString(16).padStart(6, '0').slice(-6) : '#c9c9c9';
   }
 
+  const MEDAL_UNLIT_COLOR = '#919298CC';
+
   const ANCHOR_SVG =
     '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6">' +
     '<circle cx="8" cy="3.2" r="1.9"/><path d="M8 5.1V14"/><path d="M4.4 6.6h7.2"/>' +
@@ -3858,13 +3860,14 @@
       if (!r.medal) return '<span></span>';
       return scMedalHtml(null, r.medal);
     }
+    const lit = (Number(r.light) || 0) > 0;
     return scMedalHtml({
       name: r.medal || '',
       level: r.level,
       guard: r.guard,
-      c1: r.c1,
-      c2: r.c2,
-      c3: r.c3
+      c1: lit ? r.c1 : MEDAL_UNLIT_COLOR,
+      c2: lit ? r.c2 : MEDAL_UNLIT_COLOR,
+      c3: lit ? r.c3 : MEDAL_UNLIT_COLOR
     }) || '<span></span>';
   }
 
