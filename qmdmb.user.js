@@ -2,7 +2,7 @@
 // @name         B站直播间亲密度面板
 // @name:en      Bilibili Live Fan Medal Panel
 // @namespace    https://github.com/bingwaa/qmdmb
-// @version      2.0.6
+// @version      2.0.7
 // @author       bingwaa
 // @description     在B站直播间顶栏嵌入按钮，展示该粉丝牌亲密度、任务、榜单、红包
 // @description:en  Enhancing the experience of watching Bilibili live streaming
@@ -6692,16 +6692,26 @@
     return hit;
   }
 
+  function scTimeText(ts) {
+    if (!ts) return '';
+    const d = new Date(ts * 1000);
+    if (isNaN(d.getTime())) return '';
+    const p = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + '/' + p(d.getMonth() + 1) + '/' + p(d.getDate()) +
+      ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+
   function normalizeSc(it) {
     if (!it || typeof it !== 'object') return null;
     const ui = it.user_info || {};
     const uid = Number(it.uid) || 0;
+    const rawTs = Number(it.start_time) || Number(it.ts) || 0;
     return {
-      id: String(it.id != null ? it.id : (Number(it.ts) || 0) + '_' + uid),
+      id: String(it.id != null ? it.id : rawTs + '_' + uid),
       uid: uid,
       price: Number(it.price) || 0,
       message: String(it.message || ''),
-      ts: Number(it.ts) || Number(it.start_time) || 0,
+      ts: rawTs > 1e12 ? Math.floor(rawTs / 1000) : rawTs,
       uname: String(ui.uname || ''),
       face: scUrl(ui.face),
       frame: scUrl(ui.face_frame),
@@ -6834,9 +6844,7 @@
     const frame = it.frame
       ? '<img class="sc-frame" src="' + esc(it.frame) + '" alt="" loading="lazy">'
       : '';
-    const time = it.ts
-      ? new Date(it.ts * 1000).toLocaleTimeString('zh-CN', { hour12: false })
-      : '';
+    const time = scTimeText(it.ts);
     const nameStyle = 'color:' + esc(it.nameColor);
     const name = it.uid
       ? '<a class="sc-name" href="https://space.bilibili.com/' + it.uid +
