@@ -2,7 +2,7 @@
 // @name         B站直播间亲密度面板
 // @name:en      Bilibili Live Fan Medal Panel
 // @namespace    https://github.com/bingwaa/qmdmb
-// @version      2.0.8
+// @version      2.0.9
 // @author       bingwaa
 // @description     在B站直播间顶栏嵌入按钮，展示该粉丝牌亲密度、任务、榜单、红包
 // @description:en  Enhancing the experience of watching Bilibili live streaming
@@ -3577,8 +3577,15 @@
       setTimeout(fitLiveWidth, 0);
     }
     if (activeTab === 'home') setTimeout(fitHomeWidth, 0);
-    if (activeTab === 'radar') ensureRadarRuntime();
-    if (activeTab === 'settings') ensureSettingsRuntime();
+    if (activeTab === 'rp') setTimeout(fitRpWidth, 0);
+    if (activeTab === 'radar') {
+      ensureRadarRuntime();
+      setTimeout(fitRadarWidth, 0);
+    }
+    if (activeTab === 'settings') {
+      ensureSettingsRuntime();
+      setTimeout(fitSettingsWidth, 0);
+    }
   }
 
   function setTab(name) {
@@ -5347,25 +5354,74 @@
     return Math.ceil(lr.right - pr.left) + 16;
   }
 
-  function applyScWidth() {
-    if (activeTab !== 'sc') return;
+  function panelSetWidth(target) {
     const p = document.getElementById(PANEL_ID);
     if (!p) return;
-    const need = tabBarNeedWidth();
     const maxW = Math.max(PANEL_MIN_W, window.innerWidth - 20);
-    let target = need || panelDefaultWidth();
-    target = Math.min(target, maxW);
+    const w = Math.max(PANEL_MIN_W, Math.min(Math.round(target), maxW));
     const cur = p.getBoundingClientRect().width;
-    if (Math.abs(target - cur) < 2) return;
-    p.style.width = target + 'px';
+    if (Math.abs(w - cur) < 2) return;
+    p.style.width = w + 'px';
     clampPanel(p);
     const r = p.getBoundingClientRect();
     const sz = panelSizes[PANEL_ID] || {};
-    sz.w = target;
+    sz.w = w;
     sz.x = Math.round(r.left);
     sz.y = Math.round(r.top);
     panelSizes[PANEL_ID] = sz;
     sizeSave();
+  }
+
+  function tabBaseWidth() {
+    return tabBarNeedWidth() || panelDefaultWidth();
+  }
+
+  function applyScWidth() {
+    if (activeTab !== 'sc') return;
+    panelSetWidth(tabBaseWidth());
+  }
+
+  function maxContentWidth(sel) {
+    const p = document.getElementById(PANEL_ID);
+    if (!p) return 0;
+    const el = p.querySelector(sel);
+    if (!el || !el.parentNode) return 0;
+    const probe = el.cloneNode(true);
+    probe.style.cssText = 'position:absolute;left:-9999px;top:0;width:max-content;' +
+      'max-height:none;overflow:visible;';
+    el.parentNode.appendChild(probe);
+    const w = Math.ceil(probe.getBoundingClientRect().width || probe.scrollWidth || 0);
+    probe.remove();
+    return w;
+  }
+
+  function fitContentTabWidth(sel) {
+    const p = document.getElementById(PANEL_ID);
+    if (!p) return;
+    const body = p.querySelector('.body');
+    const content = maxContentWidth(sel);
+    const sb = body
+      ? Math.max(0, body.offsetWidth - body.clientWidth) ||
+        (body.scrollHeight > body.clientHeight ? 8 : 0)
+      : 8;
+    let target = tabBaseWidth();
+    if (content) target = Math.max(target, content + 32 + sb);
+    panelSetWidth(target);
+  }
+
+  function fitRpWidth() {
+    if (activeTab !== 'rp') return;
+    fitContentTabWidth('.body > .rp .sec-body');
+  }
+
+  function fitRadarWidth() {
+    if (activeTab !== 'radar') return;
+    fitContentTabWidth('#' + RADAR_ID + ' .rd-list');
+  }
+
+  function fitSettingsWidth() {
+    if (activeTab !== 'settings') return;
+    panelSetWidth(tabBaseWidth());
   }
 
   let customFixedWidth = 0;
