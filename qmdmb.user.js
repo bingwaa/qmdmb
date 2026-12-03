@@ -2,7 +2,7 @@
 // @name         B站直播间亲密度面板
 // @name:en      Bilibili Live Fan Medal Panel
 // @namespace    https://github.com/bingwaa/qmdmb
-// @version      2.0.9
+// @version      2.1.0
 // @author       bingwaa
 // @description     在B站直播间顶栏嵌入按钮，展示该粉丝牌亲密度、任务、榜单、红包
 // @description:en  Enhancing the experience of watching Bilibili live streaming
@@ -91,6 +91,8 @@
   const LIGHT_WAIT_MS = 3000;
   const LIGHT_DANMU = ['打卡', '签到'];
   const RISK_PAUSE_MS = 5 * 60 * 1000;
+  const STATUS_RISK_MS = 30 * 1000;
+  const FETCH_TIMEOUT_MS = 10000;
   const RISK_CODES = { '-352': 1, '-412': 1, '-403': 1 };
   const SETTINGS_STORE = 'qmdmb-settings-v2';
   const SHARE_STORE = 'qmdmb-share-v1';
@@ -547,9 +549,20 @@
       init.cache = 'no-store';
       url += (url.indexOf('?') >= 0 ? '&' : '?') + '_t=' + Date.now();
     }
-    const r = await fetch(url, init);
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    return r.json();
+    const ctl = new AbortController();
+    init.signal = ctl.signal;
+    const timer = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const r = await fetch(url, init);
+      if (!r.ok) {
+        const e = new Error('HTTP ' + r.status);
+        e.status = r.status;
+        throw e;
+      }
+      return await r.json();
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async function fetchJsonOmit(url) {
@@ -872,7 +885,10 @@
     let totalPage = 1;
     for (let page = 1; page <= MEDAL_PAGE_MAX; page++) {
       const j = await fetchJson(API_MYMEDS + '?page=' + page + '&page_size=10');
-      if (j.code !== 0) break;
+      if (!j || Number(j.code) !== 0) {
+        if (page === 1) return null;
+        break;
+      }
       const d = j.data || {};
       const items = d.items || d.list || [];
       items.forEach((x) => {
@@ -932,17 +948,45 @@
     return medalV2Loading;
   }
 
+  let statusRiskUntil = 0;
+
+  function statusRiskJson(j) {
+    return !!(j && RISK_CODES[String(j.code)]);
+  }
+
+  function statusRiskHttp(e) {
+    return !!e && (e.status === 412 || e.status === 429 || e.status === 403);
+  }
+
   async function fetchRoomStatus(uids) {
     const map = {};
+    if (!uids || !uids.length) return { map, ok: true, risk: false };
+    if (Date.now() < statusRiskUntil) return { map, ok: false, risk: true };
+    let ok = true;
     for (let i = 0; i < uids.length; i += 50) {
       const part = uids.slice(i, i + 50);
       const q = part.map((u) => 'uids[]=' + encodeURIComponent(u)).join('&');
       try {
         const j = await fetchJson(API_ROOMSTATUS + '?' + q);
-        if (j.code === 0 && j.data) Object.assign(map, j.data);
-      } catch (e) {}
+        if (j && Number(j.code) === 0 && j.data) {
+          Object.assign(map, j.data);
+        } else {
+          ok = false;
+          if (statusRiskJson(j)) {
+            statusRiskUntil = Date.now() + STATUS_RISK_MS;
+            return { map, ok: false, risk: true };
+          }
+        }
+      } catch (e) {
+        ok = false;
+        if (statusRiskHttp(e)) {
+          statusRiskUntil = Date.now() + STATUS_RISK_MS;
+          return { map, ok: false, risk: true };
+        }
+      }
+      if (i + 50 < uids.length) await sleep(150);
     }
-    return map;
+    return { map, ok, risk: false };
   }
 
   async function fetchOnlineNum(roomid, uid) {
@@ -3802,6 +3846,7 @@
   let likeDay = dayStamp();
   let likeLimitHit = false;
   let liveLoading = false;
+  let liveLoadPromise = null;
 
   function likeCountEnsureDay() {
     const today = dayStamp();
@@ -3836,7 +3881,7 @@
   let liveOnlineTimer = null;
   let liveRefreshing = false;
   let liveOnlineRefreshing = false;
-  const LIVE_REFRESH_MS = 3000;
+  const LIVE_REFRESH_MS = 10000;
   const LIVE_ONLINE_MS = 15000;
 
   function liveStatusInfo(st) {
@@ -4814,7 +4859,7 @@
     }
     customHydrating = true;
     try {
-      const st = await fetchRoomStatus(missing);
+      const st = (await fetchRoomStatus(missing)).map;
       const needInfo = [];
       missing.forEach((uid) => {
         const prev = customExtraRows.get(uid);
@@ -5053,7 +5098,7 @@
         const noRoom = lack.filter((it) => !it.roomid);
         let st = {};
         if (noRoom.length) {
-          st = await fetchRoomStatus(noRoom.map((it) => it.uid)).catch(() => ({}));
+          st = (await fetchRoomStatus(noRoom.map((it) => it.uid))).map;
           if (seq !== customSearchSeq) return customAddResults;
         }
         let idx = 0;
@@ -5131,7 +5176,7 @@
         let st = null;
         let medal = null;
         try {
-          const statusMap = await fetchRoomStatus([u]);
+          const statusMap = (await fetchRoomStatus([u])).map;
           st = statusMap[u] || null;
         } catch (e) {}
         try {
@@ -5783,11 +5828,13 @@
     liveRefreshing = true;
     try {
       const uids = rows.map((r) => r.uid).filter(Boolean);
-      const st = await fetchRoomStatus(uids);
+      const res = await fetchRoomStatus(uids);
+      const cur = new Map(allLiveRows().map((r) => [String(r.uid), r]));
       let wentLive = false;
-      rows.forEach((r) => {
-        const s = st[String(r.uid)];
-        if (!s) return;
+      uids.forEach((uid) => {
+        const r = cur.get(String(uid));
+        const s = res.map[String(uid)];
+        if (!r || !s) return;
         if (s.uname) r.uname = s.uname;
         if (s.room_id && !r.roomid) r.roomid = Number(s.room_id) || 0;
         const wasLive = r.live === 1 || r.live === 2;
@@ -5814,22 +5861,41 @@
     if (row) el.textContent = fmtOnline(row.online);
   }
 
-  async function refreshOnline() {
-    const rows = allLiveRows();
-    if (liveOnlineRefreshing || !rows.length) return;
+  let liveOnlinePending = false;
+
+  function liveRowByUid(uid) {
+    return allLiveRows().filter((r) => String(r.uid) === String(uid))[0] || null;
+  }
+
+  async function refreshOnline(force) {
+    if (liveOnlineRefreshing) {
+      if (force) liveOnlinePending = true;
+      return;
+    }
+    const initial = allLiveRows();
+    if (!initial.length) return;
     if (!document.getElementById(LIVE_PANEL_ID)) {
       stopLiveTimer();
       return;
     }
     liveOnlineRefreshing = true;
     try {
-      for (let i = 0; i < rows.length; i++) {
-        const r = rows[i];
-        if (r.live !== 1 && r.live !== 2) continue;
+      const seen = new Set();
+      const uids = [];
+      initial.forEach((r) => {
+        const k = String(r.uid || '');
+        if (!k || seen.has(k)) return;
+        seen.add(k);
+        uids.push(r.uid);
+      });
+      for (let i = 0; i < uids.length; i++) {
+        const r = liveRowByUid(uids[i]);
+        if (!r || (r.live !== 1 && r.live !== 2)) continue;
         const n = await fetchOnlineNum(r.roomid, r.uid);
-        if (n == null) continue;
-        r.online = n;
-        paintLiveOnline(r.uid);
+        const row = liveRowByUid(uids[i]);
+        if (!row || n == null) continue;
+        row.online = n;
+        paintLiveOnline(row.uid);
       }
       const sort = currentSort();
       if (sort.key === 'online') {
@@ -5841,6 +5907,10 @@
     } catch (e) {
     } finally {
       liveOnlineRefreshing = false;
+      if (liveOnlinePending) {
+        liveOnlinePending = false;
+        setTimeout(() => refreshOnline(true), 0);
+      }
     }
   }
 
@@ -5946,36 +6016,61 @@
     }
   }
 
-  async function loadLiveTab() {
-    if (liveLoading) return;
+  async function loadLiveTab(skipSavings) {
+    if (liveLoadPromise) return liveLoadPromise;
+    const skip = !!skipSavings;
     liveLoading = true;
-    if ((activeTab === 'live' || activeTab === 'custom') && document.getElementById(PANEL_ID)) {
-      renderTabBody();
-    }
-    try {
+    liveLoadPromise = (async () => {
+      if ((activeTab === 'live' || activeTab === 'custom') && document.getElementById(PANEL_ID)) {
+        renderTabBody(skip);
+      }
+      const prev = liveRows || [];
       const medals = await fetchAllMedals();
+      if (!medals) {
+        if (liveRows === null) liveRows = [];
+        toast('粉丝牌列表加载失败，已保留上次数据', false);
+        return { ok: false, risk: false };
+      }
       await loadMedalV2();
       const uids = medals.map((m) => m.target_id).filter(Boolean);
-      const st = await fetchRoomStatus(uids);
-      liveRows = medals.map((m) => rowFromMedal(m, st[String(m.target_id)] || {}));
+      const res = await fetchRoomStatus(uids);
+      const old = new Map(prev.map((r) => [String(r.uid), r]));
+      liveRows = medals.map((m) => {
+        const key = String(m.target_id);
+        const s = res.map[key] || null;
+        const p = old.get(key);
+        const row = rowFromMedal(m, s || {});
+        if (!s && p) {
+          row.live = p.live;
+          row.online = p.online;
+          if (!row.roomid && p.roomid) row.roomid = p.roomid;
+          if (!row.uname) row.uname = p.uname;
+        }
+        return row;
+      });
       sortLiveRows();
       syncLiveChecked();
       rebuildCustomRows();
       syncCustomChecked();
       hydrateCustomExtras();
-    } catch (e) {
-      liveRows = [];
-      toast('粉丝牌列表加载失败：' + e.message, false);
-      rebuildCustomRows();
-      syncCustomChecked();
-      hydrateCustomExtras();
-    }
-    liveLoading = false;
+      return { ok: res.ok, risk: res.risk };
+    })()
+      .catch((e) => {
+        if (liveRows === null) liveRows = [];
+        toast('粉丝牌列表加载失败：' + e.message, false);
+        return { ok: false, risk: false };
+      })
+      .finally(() => {
+        liveLoadPromise = null;
+        liveLoading = false;
+      });
+    const result = await liveLoadPromise;
     if ((activeTab === 'live' || activeTab === 'custom') && document.getElementById(PANEL_ID)) {
-      renderTabBody();
+      renderTabBody(skip);
       startLiveTimer();
-      refreshOnline();
+      if (!skip) refreshOnline();
     }
+    return result;
   }
 
   let radarAreas = null;
@@ -7446,10 +7541,17 @@
     resetDaily();
     noCache = true;
     let ok = false;
+    let liveRes = null;
     try {
       if (activeTab === 'live' || activeTab === 'custom') {
-        liveSavings.forEach((v) => { v.at = 0; });
-        await loadLiveTab(true);
+        liveRes = await loadLiveTab(true);
+        if (liveRes && (activeTab === 'live' || activeTab === 'custom')) {
+          refreshOnline(true);
+          if (liveRes.ok) {
+            liveSavings.forEach((v) => { v.at = 0; });
+            loadLiveSavings();
+          }
+        }
       }
       if (activeTab === 'sc') await loadSc(true);
       if (activeTab === 'rank') await loadRanks(true);
@@ -7460,7 +7562,11 @@
       const b = document.querySelector('#' + PANEL_ID + ' .rf');
       if (b) b.classList.remove('on');
     }
-    if (ok) toast('已刷新', true);
+    if (ok && liveRes && !liveRes.ok) {
+      toast(liveRes.risk ? '状态获取受限，已保留上次数据' : '状态刷新未完成，已保留上次数据', false);
+    } else if (ok) {
+      toast('已刷新', true);
+    }
   }
 
   async function open() {
